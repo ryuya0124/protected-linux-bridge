@@ -9,6 +9,7 @@ import re
 import subprocess
 import uuid
 from native_ios_root_contract import validate as validate_root
+from native_ios_system_contract import validate as validate_system
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -22,6 +23,7 @@ def build(
     pci_probe: bool = False,
     apfs_probe: bool = False,
     root_disk: Path | None = None,
+    system_disk: Path | None = None,
 ) -> None:
     if pci_probe and not xnu_serial:
         raise ValueError("The PCI readback is a distinct XNU-only diagnostic")
@@ -29,6 +31,8 @@ def build(
         raise ValueError("The small APFS fixture requires the distinct XNU PCI profile")
     if root_disk is not None and (not (pci_probe and xnu_serial) or apfs_probe):
         raise ValueError("Main OS requires its separate XNU PCI profile")
+    if system_disk is not None and root_disk is None:
+        raise ValueError("SystemOS requires the separate main-root PCI profile")
     output = output.resolve(strict=True)
     if not output.is_relative_to((ROOT / "artifacts").resolve()):
         raise ValueError("Use a private artifacts directory")
@@ -121,6 +125,16 @@ def build(
         header += "#define PLB_UEFI_PCI_PROBE 1\n"
         header += '#define PLB_UEFI_PATTERN_SHA256 "' + pci["disk_sha256"] + '"\n'
         header += f"#define PLB_UEFI_PATTERN_BYTES {expected_bytes}ULL\n"
+        if system_disk is not None:
+            system = validate_system(system_disk)
+            if (
+                pci.get("systemos", {}).get("disk_sha256") != system["disk_sha256"]
+                or pci["systemos"].get("disk_bytes") != system["disk_bytes"]
+            ):
+                raise ValueError("SystemOS diagnostic identity changed")
+            header += "#define PLB_UEFI_SYSTEMOS 1\n"
+            header += '#define PLB_UEFI_SYSTEM_SHA256 "' + system["disk_sha256"] + '"\n'
+            header += f"#define PLB_UEFI_SYSTEM_BYTES {system['disk_bytes']}ULL\n"
     (output / "runner_contract.generated.h").write_text(header)
     compiler = (
         sdk
@@ -163,6 +177,7 @@ if __name__ == "__main__":
     parser.add_argument("--pci-probe", action="store_true")
     parser.add_argument("--apfs-probe", action="store_true")
     parser.add_argument("--root-disk", type=Path)
+    parser.add_argument("--system-disk", type=Path)
     args = parser.parse_args()
     build(
         args.output,
@@ -172,4 +187,5 @@ if __name__ == "__main__":
         pci_probe=args.pci_probe,
         apfs_probe=args.apfs_probe,
         root_disk=args.root_disk,
+        system_disk=args.system_disk,
     )

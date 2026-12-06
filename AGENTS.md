@@ -1239,3 +1239,128 @@ docs/native-ios-root-binding.md. This audit alone is NOT owner authorization,
 Apple authentication, launchd or an iOS boot. Any later explicit owner mode must
 retain these measured conditions, genuine per-read crypto and fail-closed I/O;
 keep Apple's actual errno separate and leave the original mode available.
+
+## Explicit owner-root and original FSCompression follow-up, later 2026-10-24
+
+The user was told before launch that the separate developer owner policy would
+retain Apple's failure and only authorize the pinned, verified research image.
+Default mode remains observe-and-stop. The owner build must re-assess the
+completed mounted-root evidence, keep generic upstream owner/audit/virtio flags
+0, and require actual EAUTH80, binding127/127, negative7/7 and a healthy live
+verified provider at and immediately after the BSD gate. Never rewrite Apple's
+errno or turn a saved boolean into authorization. Rejection must explicitly
+return0/return after stopping, even though the current stop helper is noreturn.
+
+The first actual owner trial preserved Apple80 and qualified69 verified chunk
+loads /330 page deliveries at the gate, with no post-gate integrity failure.
+It reached the real `/sbin/launchd` load but NOT user space or iOS boot. XNU
+reported unregistered compressed-file type4, returned errno45 and panicked for
+process1. The45s supervisor stopped the VMM; do NOT claim normal guest shutdown.
+Host postflight matched. Preserve this failed result and its spent receipt.
+
+The unchanged original AppleFSCompressionTypeZlib component is present in the
+same exact kernelcache. An offline APFS+Zlib closure selects13 original Apple
+components, is63475712bytes, preserves each selected original executable digest
+and recognized inline pools, and fits the existing64MiB FAT. Runtime remains
+qualified only to its measured boundary: a fresh nonce-bound trial logged the
+real original component start/load-success and no longer reported unregistered
+type4/errno45. It then data-aborted at NULL+0x1a0 in
+accelerate_entitlement_queries via ubc_cs_blob_add while loading launchd. Source
+at that instruction dereferences the AMFI OSEntitlements interface; AMFI was not
+in the13-component image. The guest panicked, supervisor stopped VMM, and host
+postflight matched. No init-return/normal-shutdown/user-space/iOS boot.
+
+Offline adding the original AppleMobileFileIntegrity root selects exactly15
+components (adds AMFI+ApplePMGR), yields63504384bytes and keeps original
+executable bytes. A fresh trial without the required early-init metadata panicked
+inside original AMFI before root mount: PC/LR in AMFI __TEXT_EXEC, fault address
+in AMFI __DATA_CONST, XNU static-region write fault. Supervisor stopped VMM and
+host postflight matched. Do NOT parse this as an owner-gate result; the gate was
+never reached.
+
+The pinned device spec documents original initializer0xfffffff005ab4ae0. The
+source-built native kernel exposes versioned NativePrelink security-init ABI;
+emit_prelink verifies AppleSecurityExtension, RX/nonwritable original extent,
+alignment and slide. Offline metadata slides it to0xfffffff004ab4ae0 while
+preserving all15 original executable digests. This executes original AMFI setup
+before MAC lockdown; it is NOT an AMFI success/trust stub.
+
+A fresh hardware trial qualified that next boundary. Original AMFI initialized,
+loaded its real security policy, reported VM/developer mode, and no longer hit
+the prior NULL-interface or static-region write faults. Root binding was again
+127/127, negatives7/7, Apple errno80, separate owner acceptance1 and verified
+reads69/330. Launchd signature loading then panicked in lck_rw_lock_shared via
+the original AMFI query_trust_cache path. Source review found that the BCM2837
+build skipped trust_cache_runtime_init/load_static_trust_cache unless
+XNU_NATIVE_TRUST_CACHE=1; this trial's startup.o used0. The next fresh kernel may
+enable that existing XNU initialization path only. It must record the startup.o
+compile definition and native trust-cache marker and must not inject cache
+entries, override AMFI/signature results or reuse the spent nonce. Do not claim
+launchd completion, user space or iOS boot. Do not stub decompression/AMFI/trust
+cache, alter compressed files, or borrow upstream RAM/GDB evidence. Continue to
+separate every later loader/dyld error from user-space/iOS/UI success. See
+docs/native-ios-owner-root.md.
+
+## Native trust caches and next SystemOS boundary, later 2026-10-24
+
+Two later fresh hardware trials retained Apple root-auth errno80, binding127/127,
+negative7/7 and the separate owner decision after69 verified chunk loads /330
+page deliveries. Enabling the existing `XNU_NATIVE_TRUST_CACHE` startup path
+removed the uninitialized trust-cache RW-lock panic, but without external cache
+modules original AMFI rejected launchd/dyld CT policy and launchd was killed.
+
+The following trial passed the two exact original manifest-selected
+StaticTrustCache/SystemTrustCache modules through the ordinary device-tree
+TrustCache handoff. XNU loaded both; no owner entry was added. The CT rejection,
+launchd/dyld signature errors and prior lock panic disappeared, and the real
+`load_init_program(/sbin/launchd)` returned0. Do NOT claim Apple root
+authentication, complete Apple trust, launchd main/user-space execution, normal
+guest shutdown or iOS boot. The next boundary is
+`vm_shared_region_start_address()` failure because the separate SystemOS/dyld
+shared-cache environment is absent. Supervisor reached45s and host postflight
+matched.
+
+Fetch only the exact `Cryptex1,SystemOS` member with versioned Apple-CDN ranges,
+CRC/digest/manifest checks and the8GiB Mac free-space floor. Keep it ignored and
+unchanged. A later guest trial must expose it as a second independent read-only
+block device with its own UUID/digest/per-read fail-closed policy; never merge it
+into or mutate the main root. Preserve every fresh nonce/receipt/supervisor and
+host pre/postflight rule. No owner cache entry, signature override, decompression
+stub, automatic retry or host change is authorized.
+
+## Verified SystemOS transport and carrier boundary, later 2026-10-24
+
+The exact3,303,014,400-byte SystemOS APFS image is now a third crosvm block,
+independent of the synthetic boot FAT and main root. Its own32KiB fail-closed
+table has100800 rows /3225600bytes and SHA256
+`eb7f42fdb968d7a8fe0c842d4609d214432e9d425a409d046ed37ca62ca0e943`.
+The main-root policy remains16KiB. Each device has a distinct virtqueue and8KiB
+slice of the existing16KiB static non-executable DMA area.
+
+The first three-disk trial stopped before XNU because its96MiB synthetic FAT
+violated the fixed firmware's exact64MiB contract. Preserve that spent result;
+do not weaken the loader. The32KiB SystemOS table permits the required64MiB FAT:
+the four files total66841124bytes, leave116736bytes free and pass fsck.
+
+Fresh hardware trials then opened both verified data devices and mounted the
+exact SystemOS UUID read-only as APFS. Main binding127/127, negatives7/7,
+Apple errno80, separate owner acceptance, original trust caches and successful
+launchd exec were retained. No panic occurred and the completed postflights
+matched. Enabling the existing owner-cache startup bit did not alter the next
+log line.
+
+Correct the previous interpretation of
+`vm_shared_region_start_address() failed`: on an initially empty shared region,
+XNU intentionally returns ENOMEM so dyld can map its cache. PID1 dyld issued
+this syscall, proving some dyld user-space instruction execution. It does NOT
+prove a mapped cache, launchd main, services, UI or iOS boot.
+
+Read-only SystemOS progress instrumentation recorded16 verified chunks/93 pages
+without union composition and32 chunks/125 pages with native union composition.
+Neither began reading the large dyld cache. Existing offline source evidence
+identifies the next gate as `_shared_region_map_and_slide_2_np` carrier-volume
+policy. A later trial may use only the reviewed exact-device carrier policy:
+both verified UUID/dev_t/provider chains, read-only APFS mounts, exact
+`/private/preboot/System/Library/Caches/com.apple.dyld` parent and a fresh root
+recheck. Never generalize it to other files or volumes, suppress signature
+errors, or call the initial ENOMEM a completed cache map.

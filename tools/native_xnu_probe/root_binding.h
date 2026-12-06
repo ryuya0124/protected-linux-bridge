@@ -47,4 +47,13 @@ static unsigned plb_root_binding_mask(const struct plb_root_binding_facts *facts
 static bool plb_root_binding_qualified(const struct plb_root_binding_facts *facts) {
     return plb_root_binding_mask(facts) == PLB_ROOT_BINDING_REQUIRED;
 }
+
+/* A distinct, explicitly selected owner policy. Never alter Apple's errno.
+ * Qualify only the measured refusal/profile, with every negative control passed.
+ */
+static inline bool plb_owner_root_permitted(int apple_error,
+                                            const struct plb_root_binding_facts *facts,
+                                            unsigned refused_controls) {
+    return apple_error == 80 && plb_root_binding_qualified(facts) && refused_controls == 7;
+}
 #endif

@@ -27,7 +27,16 @@ def cpu_metadata(console: str, nonce: str) -> tuple[int, int]:
     return frequency, mpidr & 0xFF00FFFFFF
 
 
-def prepare(source: Path, probe: Path, output: Path, *, pci_probe: bool = False) -> dict:
+def prepare(
+    source: Path,
+    probe: Path,
+    output: Path,
+    *,
+    pci_probe: bool = False,
+    systemos: bool = False,
+) -> dict:
+    if systemos and not pci_probe:
+        raise ValueError("SystemOS requires the isolated PCI storage profile")
     source = source.resolve(strict=True)
     probe = probe.resolve(strict=True)
     output = output.resolve()
@@ -94,7 +103,7 @@ def prepare(source: Path, probe: Path, output: Path, *, pci_probe: bool = False)
                     "pci-apertures",
                     struct.pack("<4Q", 0x02000000, 0x02000000, 0xE0000000, 0xFF20000000),
                 ),
-                ("shared-probe", struct.pack("<QQ", 0x9FFF0000, 8192)),
+                ("shared-probe", struct.pack("<QQ", 0x9FFF0000, 16384 if systemos else 8192)),
             ],
         )
     # The 32 MiB shared DMA window must never become executable/general XNU RAM.
@@ -137,6 +146,7 @@ def prepare(source: Path, probe: Path, output: Path, *, pci_probe: bool = False)
         "kernel_window_bytes": 256 * 1024**2,
         "shared_ram_excluded": True,
         "pci_readback_probe": pci_probe,
+        "separate_systemos_queue": systemos,
         "device_boot_verified": False,
         "ios_boot_verified": False,
     }
@@ -150,9 +160,17 @@ if __name__ == "__main__":
     parser.add_argument("--probe", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--pci-probe", action="store_true")
+    parser.add_argument("--systemos", action="store_true")
     args = parser.parse_args()
     print(
         json.dumps(
-            prepare(args.device_source, args.probe, args.output, pci_probe=args.pci_probe), indent=2
+            prepare(
+                args.device_source,
+                args.probe,
+                args.output,
+                pci_probe=args.pci_probe,
+                systemos=args.systemos,
+            ),
+            indent=2,
         )
     )

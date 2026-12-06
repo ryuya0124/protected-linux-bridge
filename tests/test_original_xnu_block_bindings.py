@@ -3,10 +3,17 @@
 import copy
 from pathlib import Path
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from build_original_xnu_block_probe import MANGLED, qualify_dispatch, select_bindings
+from build_original_xnu_block_probe import (
+    MANGLED,
+    qualify_dispatch,
+    select_bindings,
+)
+from build_native_xnu_probe import resolve_recorded_compiler
 from audit_native_xnu_storage import STORAGE_REVISION
 
 
@@ -46,6 +53,25 @@ class OriginalBlockBindingsTest(unittest.TestCase):
 
     def test_complete_concrete_table(self):
         self.assertEqual(qualify_dispatch(self.audit, self.compiled, self.readable), 14)
+
+    def test_missing_xcode_clang_is_resolved_without_changing_other_arguments(self):
+        with tempfile.TemporaryDirectory() as directory:
+            selected = Path(directory) / "clang"
+            selected.touch()
+            command = ["/Applications/Removed-Xcode.app/usr/bin/clang", "-xc", "input.c"]
+            with mock.patch(
+                "build_native_xnu_probe.subprocess.check_output",
+                return_value=str(selected) + "\n",
+            ) as resolver:
+                self.assertEqual(
+                    resolve_recorded_compiler(command),
+                    [str(selected), "-xc", "input.c"],
+                )
+            resolver.assert_called_once_with(["xcrun", "--find", "clang"], text=True)
+
+    def test_missing_non_clang_compiler_is_refused(self):
+        with self.assertRaises(ValueError):
+            resolve_recorded_compiler(["/missing/unreviewed-compiler", "input.c"])
 
     def test_incompatible_base_is_refused(self):
         for key, value in (

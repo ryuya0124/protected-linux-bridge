@@ -8,6 +8,14 @@ from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from fetch_native_ios_rootdisk import VersionedOsArchive
+from fetch_native_ios_systemdisk import (
+    COMPONENT,
+    COMPRESSED_BYTES,
+    IMAGE_BYTES,
+    MEMBER,
+    matching_restore_identities,
+    validate_plan,
+)
 
 
 class Response(io.BytesIO):
@@ -53,3 +61,33 @@ class LargeOsFetchTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             stream.block(0)
         stream.request.assert_not_called()
+
+
+class SystemOsFetchTest(unittest.TestCase):
+    def test_exact_component_layout_is_required(self):
+        plan = {
+            "components": {
+                COMPONENT: {
+                    "member": MEMBER,
+                    "bytes": IMAGE_BYTES,
+                    "compressed_bytes": COMPRESSED_BYTES,
+                }
+            }
+        }
+        self.assertEqual(validate_plan(plan)["member"], MEMBER)
+        plan["components"][COMPONENT]["bytes"] -= 1
+        with self.assertRaisesRegex(ValueError, "layout changed"):
+            validate_plan(plan)
+
+    def test_both_matching_restore_identities_are_required(self):
+        def identity(device_class, member=MEMBER):
+            return {
+                "Info": {"DeviceClass": device_class},
+                "Manifest": {COMPONENT: {"Info": {"Path": member}}},
+            }
+
+        manifest = {"BuildIdentities": [identity("j120ap"), identity("j120ap"), identity("x")]}
+        self.assertEqual(len(matching_restore_identities(manifest, "j120ap", MEMBER)), 2)
+        manifest["BuildIdentities"].pop(1)
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            matching_restore_identities(manifest, "j120ap", MEMBER)

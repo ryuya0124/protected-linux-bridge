@@ -15,7 +15,11 @@
 #include "../../tools/native_xnu_probe/verified_hash.h"
 #include "../../tools/native_xnu_probe/verified_read.h"
 
-#define IMAGE_BYTES (2 * PLB_VERIFIED_CHUNK_BYTES + 1536)
+#ifndef FIXTURE_CHUNK_BYTES
+#define FIXTURE_CHUNK_BYTES PLB_VERIFIED_CHUNK_BYTES
+#endif
+#define FIXTURE_CHUNK_PAGES (FIXTURE_CHUNK_BYTES / PLB_VERIFIED_PAGE_BYTES)
+#define IMAGE_BYTES (2 * FIXTURE_CHUNK_BYTES + 1536)
 struct backend {
     uint8_t data[IMAGE_BYTES];
     unsigned calls;
@@ -66,26 +70,27 @@ int main(int argc, char **argv) {
     assert(digest[0] == 0xba && digest[31] == 0xad);
     struct plb_verified_state state = {0};
 #define READ(offset)                                                                               \
-    plb_verified_read(&state, IMAGE_BYTES, hashes, sizeof(hashes), offset, page, read_raw,         \
-                      &backend, plb_verified_hash_snapshot)
-    assert(READ(0) && backend.calls == 4 && state.verified_chunks == 1);
+    plb_verified_read(&state, IMAGE_BYTES, hashes, sizeof(hashes), FIXTURE_CHUNK_BYTES, offset,    \
+                      page, read_raw, &backend, plb_verified_hash_snapshot)
+    assert(READ(0) && backend.calls == FIXTURE_CHUNK_PAGES && state.verified_chunks == 1);
     assert(memcmp(page, backend.data, 4096) == 0);
     backend.data[0] ^= 1;
-    assert(READ(0) && backend.calls == 4 && page[0] == 0); // Own verified cache, not mutable DMA.
+    assert(READ(0) && backend.calls == FIXTURE_CHUNK_PAGES &&
+           page[0] == 0); // Own verified cache, not mutable DMA.
     backend.data[0] ^= 1;
-    assert(READ(4096) && backend.calls == 4 && state.delivered_pages == 3);
-    assert(READ(2 * PLB_VERIFIED_CHUNK_BYTES) && backend.calls == 5);
-    assert(memcmp(page, backend.data + 2 * PLB_VERIFIED_CHUNK_BYTES, 1536) == 0);
+    assert(READ(4096) && backend.calls == FIXTURE_CHUNK_PAGES && state.delivered_pages == 3);
+    assert(READ(2 * FIXTURE_CHUNK_BYTES) && backend.calls == FIXTURE_CHUNK_PAGES + 1);
+    assert(memcmp(page, backend.data + 2 * FIXTURE_CHUNK_BYTES, 1536) == 0);
     for (unsigned i = 1536; i < 4096; i++) {
         assert(page[i] == 0);
     }
     // A forged chunk never publishes bytes; even previously valid data stays refused afterward.
     backend.corrupt = true;
-    assert(!READ(PLB_VERIFIED_CHUNK_BYTES) && zero_page(page));
+    assert(!READ(FIXTURE_CHUNK_BYTES) && zero_page(page));
     assert(state.poisoned && !state.valid && state.failures == 1 && state.delivered_pages == 4);
     unsigned calls = backend.calls;
     assert(!READ(0) && backend.calls == calls && zero_page(page));
-    for (unsigned failure = 1; failure <= 4; failure++) {
+    for (unsigned failure = 1; failure <= FIXTURE_CHUNK_PAGES; failure++) {
         memset(&state, 0, sizeof(state));
         backend.calls = 0;
         backend.fail_call = failure;
@@ -103,10 +108,10 @@ int main(int argc, char **argv) {
     assert(!READ(UINT64_MAX) && zero_page(page));
     assert(!READ(512) && zero_page(page));
     assert(!READ(IMAGE_BYTES) && zero_page(page));
-    assert(!plb_verified_read(&state, IMAGE_BYTES, hashes, sizeof(hashes) - 1, 0, page, read_raw,
-                              &backend, plb_verified_hash_snapshot));
-    assert(!plb_verified_read(&state, IMAGE_BYTES, hashes, sizeof(hashes), 0, page, read_raw,
-                              &backend, failed_hash));
+    assert(!plb_verified_read(&state, IMAGE_BYTES, hashes, sizeof(hashes) - 1, FIXTURE_CHUNK_BYTES,
+                              0, page, read_raw, &backend, plb_verified_hash_snapshot));
+    assert(!plb_verified_read(&state, IMAGE_BYTES, hashes, sizeof(hashes), FIXTURE_CHUNK_BYTES, 0,
+                              page, read_raw, &backend, failed_hash));
     assert(state.poisoned && zero_page(page));
     puts("verified private snapshot controls passed");
     return 0;

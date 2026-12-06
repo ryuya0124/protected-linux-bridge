@@ -21,15 +21,19 @@ TABLE_BYTES = ((RAW_BYTES - 1) // CHUNK_BYTES + 1) * 32
 TABLE_SHA256 = "a62091ae6738616977611e632597bd9a2adfee0a57708a3f264dd9ac158e4395"
 
 
-def write_hashes(source, destination, size: int) -> tuple[str, str, int]:
+def write_hashes_with_chunk(
+    source, destination, size: int, chunk_bytes: int
+) -> tuple[str, str, int]:
     if size <= 0 or size % 512:
         raise ValueError("Require an exact positive sector-aligned image")
+    if chunk_bytes < 4096 or chunk_bytes > 32768 or chunk_bytes % 4096:
+        raise ValueError("Require a 4-32 KiB page-aligned verification chunk")
     image_hash = hashlib.sha256()
     table_hash = hashlib.sha256()
     offset = 0
     index = 0
     while offset < size:
-        length = min(CHUNK_BYTES, size - offset)
+        length = min(chunk_bytes, size - offset)
         data = source.read(length)
         if len(data) != length:
             raise ValueError("Short image while making block policy")
@@ -43,6 +47,11 @@ def write_hashes(source, destination, size: int) -> tuple[str, str, int]:
     if source.read(1):
         raise ValueError("Image grew beyond the policy geometry")
     return image_hash.hexdigest(), table_hash.hexdigest(), index
+
+
+def write_hashes(source, destination, size: int) -> tuple[str, str, int]:
+    """Write the established 16 KiB main-root policy table."""
+    return write_hashes_with_chunk(source, destination, size, CHUNK_BYTES)
 
 
 def prepare(root_disk: Path, output: Path) -> dict:

@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from build_native_ios_block_policy import (
     write_hashes,
+    write_hashes_with_chunk,
     validate_policy,
     TABLE_BYTES,
     TABLE_SHA256,
@@ -49,6 +50,21 @@ class NativeIosBlockPolicyTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 write_hashes(io.BytesIO(data), io.BytesIO(), size)
 
+    def test_explicit_32k_geometry_is_distinct_and_page_aligned(self):
+        data = bytes((index * 19 + 7) & 255 for index in range(65536 + 512))
+        output = io.BytesIO()
+        image, table, count = write_hashes_with_chunk(
+            io.BytesIO(data), output, len(data), 32768
+        )
+        self.assertEqual(image, hashlib.sha256(data).hexdigest())
+        self.assertEqual(table, hashlib.sha256(output.getvalue()).hexdigest())
+        self.assertEqual(count, 3)
+        self.assertEqual(len(output.getvalue()), 96)
+        for chunk in (0, 4095, 65536):
+            with self.subTest(chunk=chunk):
+                with self.assertRaises(ValueError):
+                    write_hashes_with_chunk(io.BytesIO(b"x" * 512), io.BytesIO(), 512, chunk)
+
     def test_rehashed_substitute_table_cannot_select_a_new_trust_anchor(self):
         with tempfile.TemporaryDirectory(dir=ROOT / "artifacts") as folder:
             directory = Path(folder)
@@ -76,31 +92,40 @@ class NativeIosBlockPolicyTest(unittest.TestCase):
                 validate_policy(directory)
 
     def test_actual_c_hashes_cache_private_bytes_and_refuses_corruption(self):
-        with tempfile.TemporaryDirectory() as folder:
-            directory = Path(folder)
-            data = bytes((i * 17 + (i >> 9) * 29) & 255 for i in range(32768 + 1536))
-            hashes = directory / "hashes"
-            with hashes.open("wb") as stream:
-                write_hashes(io.BytesIO(data), stream, len(data))
-            binary = directory / "probe"
-            command = [
-                "cc",
-                "-std=c11",
-                "-O1",
-                "-Wall",
-                "-Wextra",
-                "-Werror",
-                "-Wno-deprecated-declarations",
-                "-fsanitize=address,undefined",
-                "-fno-omit-frame-pointer",
-                str(ROOT / "tests/fixtures/verified_read.c"),
-                "-o",
-                str(binary),
-            ]
-            if sys.platform != "darwin":
-                command.append("-lcrypto")
-            subprocess.run(command, check=True)
-            result = subprocess.run(
-                [str(binary), str(hashes)], check=True, capture_output=True, text=True, timeout=10
-            )
-            self.assertIn("private snapshot controls passed", result.stdout)
+        for chunk_bytes in (16384, 32768):
+            with self.subTest(chunk_bytes=chunk_bytes), tempfile.TemporaryDirectory() as folder:
+                directory = Path(folder)
+                data = bytes(
+                    (i * 17 + (i >> 9) * 29) & 255
+                    for i in range(2 * chunk_bytes + 1536)
+                )
+                hashes = directory / "hashes"
+                with hashes.open("wb") as stream:
+                    write_hashes_with_chunk(io.BytesIO(data), stream, len(data), chunk_bytes)
+                binary = directory / "probe"
+                command = [
+                    "cc",
+                    "-std=c11",
+                    "-O1",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-Wno-deprecated-declarations",
+                    "-fsanitize=address,undefined",
+                    "-fno-omit-frame-pointer",
+                    f"-DFIXTURE_CHUNK_BYTES={chunk_bytes}",
+                    str(ROOT / "tests/fixtures/verified_read.c"),
+                    "-o",
+                    str(binary),
+                ]
+                if sys.platform != "darwin":
+                    command.append("-lcrypto")
+                subprocess.run(command, check=True)
+                result = subprocess.run(
+                    [str(binary), str(hashes)],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertIn("private snapshot controls passed", result.stdout)

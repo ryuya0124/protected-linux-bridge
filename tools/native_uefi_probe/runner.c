@@ -64,7 +64,11 @@ static int kernel_monitor(int fd) {
             return 1;
         }
         record[count] = 0;
-        if (plb_diagnostic_kernel_bad_text(record, 0)) {
+        /* host17_admitted() has already pinned the exact reviewed Android 17
+         * platform. Its key_thread_write path prints these three exact BUG:
+         * strings on successful writes; the shared classifier still rejects
+         * every prefix/suffix variation, Oops, panic and page-cache failure. */
+        if (plb_diagnostic_kernel_bad_text(record, 1)) {
             printf("PLB_NATIVE_GUARD monitor_record=%s\n", record);
             return 1;
         }
@@ -146,6 +150,15 @@ int main(int argc, char **argv) {
         !host17_digest(PLB_UEFI_BASE "/pattern.raw", PLB_UEFI_PATTERN_SHA256)) {
         return 80;
     }
+#if defined(PLB_UEFI_SYSTEMOS) && PLB_UEFI_SYSTEMOS
+    struct stat system_stat;
+    if (!owned_regular(PLB_UEFI_BASE "/system.raw") ||
+        lstat(PLB_UEFI_BASE "/system.raw", &system_stat) || system_stat.st_size < 0 ||
+        (unsigned long long)system_stat.st_size != PLB_UEFI_SYSTEM_BYTES ||
+        !host17_digest(PLB_UEFI_BASE "/system.raw", PLB_UEFI_SYSTEM_SHA256)) {
+        return 80;
+    }
+#endif
 #endif
     int maintenance = profile_maintenance_lock(LOCK_SH);
     int owner = diagnostic_owner_lock();
@@ -196,6 +209,9 @@ int main(int argc, char **argv) {
               PLB_UEFI_BASE "/guest-generated.dtb",
 #if defined(PLB_UEFI_PCI_PROBE) && PLB_UEFI_PCI_PROBE
               "--block", "path=" PLB_UEFI_BASE "/pattern.raw,ro=true,lock=false",
+#if defined(PLB_UEFI_SYSTEMOS) && PLB_UEFI_SYSTEMOS
+              "--block", "path=" PLB_UEFI_BASE "/system.raw,ro=true,lock=false",
+#endif
 #endif
               PLB_UEFI_BASE "/firmware.fd", (char *)NULL);
         _exit(86);

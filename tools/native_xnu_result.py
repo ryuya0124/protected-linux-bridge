@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 
 
-def assess(console: str, runner: str, nonce: str) -> dict:
+def assess(console: str, runner: str, nonce: str, *, result_nonce: str | None = None) -> dict:
     if not re.fullmatch(r"[0-9a-f]{32}", nonce):
         raise ValueError("Invalid trial nonce")
     receipts = re.findall(
@@ -18,7 +18,10 @@ def assess(console: str, runner: str, nonce: str) -> dict:
     if len(receipts) != 2:
         raise ValueError("Loader returned or ambiguous guest receipts were found")
     results = re.findall(r"PLB_NATIVE_XNU_RUNNER nonce=([0-9a-f]{32}) result=(\d+)", runner)
-    if len(results) != 1 or results[0][0] != nonce:
+    expected_result_nonce = result_nonce if result_nonce is not None else nonce
+    if not re.fullmatch(r"[0-9a-f]{32}", expected_result_nonce):
+        raise ValueError("Invalid supervisor nonce")
+    if len(results) != 1 or results[0][0] != expected_result_nonce:
         raise ValueError("Missing or ambiguous host supervisor result")
     result = int(results[0][1])
     entered = "Darwin Kernel Version 23.6.0:" in console and "kprintf initialized" in console

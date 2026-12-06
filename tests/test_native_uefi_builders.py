@@ -14,6 +14,11 @@ from prepare_native_uefi_probe import prepare
 
 
 class NativeUefiBuilderBoundaryTest(unittest.TestCase):
+    def test_runner_uses_only_the_exact_pinned_android17_kernel_trace_filter(self):
+        runner_source = (ROOT / "tools/native_uefi_probe/runner.c").read_text()
+        self.assertIn("plb_diagnostic_kernel_bad_text(record, 1)", runner_source)
+        self.assertNotIn("plb_diagnostic_kernel_bad_text(record, 0)", runner_source)
+
     def test_non_artifact_source_is_rejected_without_output(self):
         with tempfile.TemporaryDirectory(dir=ROOT / "artifacts") as directory:
             output = Path(directory) / "untouched"

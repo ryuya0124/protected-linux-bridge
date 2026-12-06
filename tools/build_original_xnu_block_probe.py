@@ -14,10 +14,16 @@ from pathlib import Path
 import struct
 import subprocess
 
-from build_native_xnu_probe import ROOT, build
+from build_native_xnu_probe import ROOT, build, resolve_recorded_compiler
 from audit_native_xnu_storage import BUILD_REVISION, STORAGE_REVISION, require_revision
 from native_ios_root_contract import validate as validate_root
 from build_native_ios_block_policy import validate_policy, TABLE_BYTES
+from build_native_ios_system_policy import (
+    CHUNK_BYTES as SYSTEM_CHUNK_BYTES,
+    TABLE_BYTES as SYSTEM_TABLE_BYTES,
+    validate_policy as validate_system_policy,
+)
+from native_ios_system_contract import validate as validate_system
 
 CLASS = "BridgeOriginalPciBlock"
 MANGLED = str(len(CLASS)) + CLASS
@@ -129,6 +135,10 @@ def compile_probe(
     block_policy: Path | None = None,
     inject_block_fault: bool = False,
     root_binding_audit: bool = False,
+    owner_root_accept: bool = False,
+    binding_evidence: Path | None = None,
+    system_disk: Path | None = None,
+    system_policy: Path | None = None,
 ) -> dict:
     source = source.resolve(strict=True)
     audit_path = audit_path.resolve(strict=True)
@@ -142,8 +152,37 @@ def compile_probe(
     if (block_policy is not None and root is None) or (inject_block_fault and block_policy is None):
         raise ValueError("Block verification/fault controls require the separate main-root policy")
     policy = validate_policy(block_policy) if block_policy is not None else None
+    system = validate_system(system_disk) if system_disk is not None else None
+    system_verification = (
+        validate_system_policy(system_policy) if system_policy is not None else None
+    )
+    if (system is None) != (system_verification is None):
+        raise ValueError("SystemOS image and its independent policy are both required")
+    if system is not None and not owner_root_accept:
+        raise ValueError("SystemOS requires the explicit measured owner-root profile")
     if root_binding_audit and (policy is None or inject_block_fault):
         raise ValueError("Root binding audit requires verified, unmodified main-root reads")
+    if owner_root_accept != (binding_evidence is not None) or (
+        owner_root_accept and not root_binding_audit
+    ):
+        raise ValueError(
+            "Explicit owner mode requires a qualified binding trial and verified audit"
+        )
+    precedent = None
+    if binding_evidence is not None:
+        from native_xnu_binding_result import assess as assess_binding
+
+        evidence = binding_evidence.resolve(strict=True)
+        if not evidence.is_relative_to(private):
+            raise ValueError("Use the private, completed root-binding evidence")
+        precedent = assess_binding(
+            (evidence / "console.log.private").read_text(),
+            (evidence / "runner.private.log").read_text(),
+            json.loads((evidence / "probe.json").read_text()),
+            json.loads((evidence / "pci-probe.json").read_text()),
+        )
+        if not precedent["mounted_root_binding_audit_verified"]:
+            raise ValueError("The actual mounted-root binding was not qualified")
     if any(not path.is_relative_to(private) for path in (source, audit_path, candidate)):
         raise ValueError("Use private, reviewed source and audit artifacts")
     require_revision(source, BUILD_REVISION)
@@ -204,6 +243,8 @@ def compile_probe(
                 header.write("#define PLB_PCI_BLOCK_FAULT 1\n")
             if root_binding_audit:
                 header.write("#define PLB_PCI_ROOT_BINDING_AUDIT 1\n")
+            if owner_root_accept:
+                header.write("#define PLB_PCI_OWNER_ROOT_ACCEPT 1\n")
         values = ", ".join(f"0x{byte:02x}" for byte in bytes.fromhex(policy["table_sha256"]))
         (output / "root_policy.generated.h").write_text(
             f"#define PLB_ROOT_TABLE_BYTES {TABLE_BYTES}ULL\n"
@@ -214,6 +255,26 @@ def compile_probe(
         pattern["block_policy"] = policy
         pattern["inject_block_fault"] = inject_block_fault
         pattern["root_binding_audit"] = root_binding_audit
+        pattern["owner_root_policy_enabled"] = owner_root_accept
+        pattern["qualified_binding_precedent"] = precedent
+        (output / "pci-probe.json").write_text(json.dumps(pattern, indent=2) + "\n")
+    if system is not None:
+        values = ", ".join(
+            f"0x{byte:02x}" for byte in bytes.fromhex(system_verification["table_sha256"])
+        )
+        with (output / "pci_contract.generated.h").open("a") as header:
+            header.write(
+                "#define PLB_PCI_SYSTEMOS 1\n"
+                f"#define PLB_SYSTEM_IMAGE_BYTES {system['disk_bytes']}ULL\n"
+                f'#define PLB_SYSTEM_VOLUME_UUID "{system["volume_uuid"]}"\n'
+                f"#define PLB_SYSTEM_CHUNK_BYTES {SYSTEM_CHUNK_BYTES}U\n"
+                f"#define PLB_SYSTEM_TABLE_BYTES {SYSTEM_TABLE_BYTES}ULL\n"
+                f"#define PLB_SYSTEM_TABLE_SHA256_BYTES {{{values}}}\n"
+            )
+        pattern["systemos"] = {
+            **system,
+            "block_policy": system_verification,
+        }
         (output / "pci-probe.json").write_text(json.dumps(pattern, indent=2) + "\n")
     includes = source / "build/storage-abi/include"
     header = includes / "IOKit/storage/IOBlockStorageDevice.h"
@@ -267,6 +328,7 @@ def compile_probe(
                 "-Wno-unnecessary-virtual-specifier",
             ]
         )
+        command = resolve_recorded_compiler(command)
         (output / (guest.stem + ".command.private.json")).write_text(json.dumps(command, indent=2))
         compiled = subprocess.run(
             command, cwd=record["directory"], capture_output=True, text=True, timeout=90
@@ -286,6 +348,30 @@ def compile_probe(
             ".globl _plb_root_hashes_end\n_plb_root_hashes_end:\n"
         )
         policy_object = output / "block-policy.o"
+        subprocess.run(
+            [
+                "xcrun",
+                "clang",
+                "-target",
+                "arm64-apple-ios17.0",
+                "-c",
+                str(assembly),
+                "-o",
+                str(policy_object),
+            ],
+            check=True,
+        )
+        objects.append(policy_object)
+    if system_verification is not None:
+        assembly = output / "system-block-policy.S"
+        binary = system_policy.resolve(strict=True) / "block-hashes.bin"
+        assembly.write_text(
+            ".section __TEXT,__const\n.p2align 4\n.globl _plb_system_hashes\n"
+            "_plb_system_hashes:\n.incbin "
+            + json.dumps(str(binary))
+            + "\n.globl _plb_system_hashes_end\n_plb_system_hashes_end:\n"
+        )
+        policy_object = output / "system-block-policy.o"
         subprocess.run(
             [
                 "xcrun",
@@ -367,6 +453,10 @@ def compile_probe(
         ),
         "inject_block_fault": inject_block_fault,
         "root_binding_audit": root_binding_audit,
+        "owner_root_policy_enabled": owner_root_accept,
+        "systemos_probe": system is not None,
+        "systemos": pattern.get("systemos"),
+        "qualified_binding_precedent": precedent,
         "virtual_methods_checked": 190,
         "concrete_overrides": overrides,
         "bindings": {name: hex(value) for name, value in sorted(bindings.items())},
@@ -395,6 +485,10 @@ if __name__ == "__main__":
     parser.add_argument("--block-policy", type=Path)
     parser.add_argument("--inject-block-fault", action="store_true")
     parser.add_argument("--root-binding-audit", action="store_true")
+    parser.add_argument("--owner-root-accept", action="store_true")
+    parser.add_argument("--binding-evidence", type=Path)
+    parser.add_argument("--system-disk", type=Path)
+    parser.add_argument("--system-policy", type=Path)
     parser.add_argument(
         "--mount-probe", action="store_true", help="Guest-only root mount/authentication diagnostic"
     )
@@ -413,6 +507,10 @@ if __name__ == "__main__":
                 args.block_policy,
                 args.inject_block_fault,
                 args.root_binding_audit,
+                args.owner_root_accept,
+                args.binding_evidence,
+                args.system_disk,
+                args.system_policy,
             ),
             indent=2,
         )

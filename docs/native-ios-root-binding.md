@@ -100,9 +100,11 @@ tests preserve the actual Apple refusal and refuse incomplete or promoted claims
 
 ## Remaining work
 
-This is a point-in-time binding audit. A future explicit owner-root policy must
-use the qualified decision at the actual authorization boundary and retain
-verified fail-closed storage for every later read. It must keep Apple's refusal
-distinct from the owner's decision. This diagnostic does not implement that
-acceptance mode, launchd, writable Data, SystemOS/cryptex deployment, process
-signing, platform services, graphics or input.
+This is a point-in-time binding audit. The later, separately selected owner
+policy and its first device result are documented in
+[Explicit native owner-root policy](native-ios-owner-root.md). It uses this
+qualified decision at the actual authorization boundary and retains verified
+fail-closed storage for later reads while preserving Apple's refusal. It has
+reached the real launchd load attempt, but has not established iOS user space.
+Writable Data, SystemOS/cryptex deployment, process signing, platform services,
+graphics and input remain unverified.

@@ -35,6 +35,11 @@ int main(void) {
     assert(plb_root_binding_qualified(&good));
     assert(plb_root_binding_mask(&good) == PLB_ROOT_BINDING_REQUIRED);
     assert(!plb_root_binding_qualified(NULL));
+    assert(plb_owner_root_permitted(80, &good, 7));
+    assert(!plb_owner_root_permitted(0, &good, 7));
+    assert(!plb_owner_root_permitted(13, &good, 7));
+    assert(!plb_owner_root_permitted(80, &good, 3));
+    assert(!plb_owner_root_permitted(80, NULL, 7));
     // Each independently missing security fact must refuse, including a duplicate
     // dev_t match and a verified provider which has since become unavailable.
     for (unsigned condition = 0; condition < 9; condition++) {
@@ -69,6 +74,7 @@ int main(void) {
             break;
         }
         assert(!plb_root_binding_qualified(&bad));
+        assert(!plb_owner_root_permitted(80, &bad, 7));
     }
     puts("bounded mounted-root audit controls passed");
     return 0;

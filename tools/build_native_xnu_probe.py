@@ -13,6 +13,23 @@ ROOT = Path(__file__).resolve().parents[1]
 REVISION = "1a01c2afa197d975d04da892325c56b6b14aaecb"
 
 
+def resolve_recorded_compiler(command: list[str]) -> list[str]:
+    """Resolve only a missing clang driver after an Xcode app rename."""
+    if not command:
+        raise ValueError("Empty recorded compiler command")
+    recorded = Path(command[0])
+    if recorded.is_file():
+        return command
+    if recorded.name not in ("clang", "clang++"):
+        raise ValueError("Missing recorded compiler is not a reviewed Clang driver")
+    selected = Path(
+        subprocess.check_output(["xcrun", "--find", recorded.name], text=True).strip()
+    )
+    if not selected.is_file() or selected.name != recorded.name:
+        raise ValueError("Active Xcode did not provide the matching Clang driver")
+    return [str(selected), *command[1:]]
+
+
 def build(source: Path, output: Path, nonce: str) -> dict:
     source = source.resolve(strict=True)
     output = output.resolve()
@@ -60,6 +77,7 @@ def build(source: Path, output: Path, nonce: str) -> dict:
             command.append(value)
         index += 1
     command += ["-I", str(output), "-Wall", "-Wextra", "-Werror", "-Wno-error=missing-include-dirs"]
+    command = resolve_recorded_compiler(command)
     (output / "compile-command.private.json").write_text(json.dumps(command, indent=2) + "\n")
     result = subprocess.run(command, cwd=record["directory"], capture_output=True, text=True)
     (output / "compile.private.log").write_text(result.stdout + result.stderr)

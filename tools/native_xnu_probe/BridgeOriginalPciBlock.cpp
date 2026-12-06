@@ -21,6 +21,9 @@
 #include <sys/vnode.h>
 #include "BridgePciMediaDevice.h"
 #include "pci_contract.generated.h"
+#if defined(PLB_PCI_OWNER_ROOT_ACCEPT) && !defined(PLB_PCI_ROOT_BINDING_AUDIT)
+#error Owner root policy requires the measured root binding and private read verification
+#endif
 #if defined(PLB_PCI_BLOCK_POLICY)
 #include <libkern/crypto/sha2.h>
 #include "verified_read.h"
@@ -31,6 +34,10 @@
 #endif
 extern "C" const uint8_t plb_root_hashes[];
 extern "C" const uint8_t plb_root_hashes_end[];
+#if defined(PLB_PCI_SYSTEMOS)
+extern "C" const uint8_t plb_system_hashes[];
+extern "C" const uint8_t plb_system_hashes_end[];
+#endif
 #endif
 
 // sys/systm.h declares this under BSD_KERNEL_PRIVATE, whereas this unit uses
@@ -46,8 +53,10 @@ void receipt(const char *phase, uint64_t a = 0, uint64_t b = 0) {
     kprintf("PLB_XNU_ORIGINAL nonce=" PLB_PCI_NONCE " phase=%s a=%llu b=%llu\n", phase, a, b);
 }
 #if defined(PLB_PCI_BLOCK_POLICY)
-bool rawPolicyRead(void *, uint64_t offset, uint8_t data[4096]) {
-    if (!plb_media_device_read(offset, data)) {
+bool rawPolicyRead(void *context, uint64_t offset, uint8_t data[4096]) {
+    enum plb_media_role role =
+        static_cast<enum plb_media_role>(reinterpret_cast<uintptr_t>(context));
+    if (!plb_media_device_read_for(role, offset, data)) {
         return false;
     }
 #if defined(PLB_PCI_BLOCK_FAULT)
@@ -63,7 +72,9 @@ bool rawPolicyRead(void *, uint64_t offset, uint8_t data[4096]) {
     return true;
 }
 
-bool qualifyPolicy() {
+bool qualifyPolicy(enum plb_media_role role, uint64_t imageBytes, const uint8_t *hashes,
+                   const uint8_t *hashesEnd, uint64_t tableBytes, uint32_t chunkBytes,
+                   const uint8_t expectedTable[32]) {
     static const uint8_t expectedAbc[32] = {0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea,
                                             0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22, 0x23,
                                             0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c,
@@ -74,17 +85,23 @@ bool qualifyPolicy() {
         return false;
     }
     receipt("sha256_kat", 1, 256);
-    uintptr_t begin = reinterpret_cast<uintptr_t>(plb_root_hashes);
-    uintptr_t end = reinterpret_cast<uintptr_t>(plb_root_hashes_end);
-    if (end < begin || end - begin != PLB_ROOT_TABLE_BYTES || PLB_ROOT_IMAGE_BYTES != diskBytes) {
+    uintptr_t begin = reinterpret_cast<uintptr_t>(hashes);
+    uintptr_t end = reinterpret_cast<uintptr_t>(hashesEnd);
+    uint64_t transportBytes = diskBytes;
+#if defined(PLB_PCI_SYSTEMOS)
+    if (role == PLB_MEDIA_SYSTEM) {
+        transportBytes = PLB_SYSTEM_IMAGE_BYTES;
+    }
+#endif
+    if (end < begin || end - begin != tableBytes || imageBytes != transportBytes) {
         return false;
     }
-    static const uint8_t expectedTable[32] = PLB_ROOT_TABLE_SHA256_BYTES;
-    plb_verified_sha256(plb_root_hashes, PLB_ROOT_TABLE_BYTES, digest);
+    plb_verified_sha256(hashes, tableBytes, digest);
     if (memcmp(digest, expectedTable, sizeof(digest))) {
         return false;
     }
-    receipt("integrity_policy_ready", PLB_VERIFIED_CHUNK_BYTES, PLB_ROOT_TABLE_BYTES / 32);
+    receipt(role == PLB_MEDIA_ROOT ? "integrity_policy_ready" : "system_policy_ready", chunkBytes,
+            tableBytes / 32);
     return true;
 }
 #endif
@@ -100,15 +117,35 @@ class BridgeOriginalPciBlock : public IOBlockStorageDevice {
     IOLock *gate = nullptr;
     uint8_t page[4096] = {};
     bool online = false;
+    enum plb_media_role role = PLB_MEDIA_ROOT;
+    uint64_t imageBytes = diskBytes;
 #if defined(PLB_PCI_BLOCK_POLICY)
     plb_verified_state *integrity = nullptr;
     bool integrityReported = false;
+    const uint8_t *hashes = plb_root_hashes;
+    const uint8_t *hashesEnd = plb_root_hashes_end;
+    uint64_t hashBytes = PLB_ROOT_TABLE_BYTES;
+    uint32_t chunkBytes = PLB_VERIFIED_CHUNK_BYTES;
+    const uint8_t *expectedTable = nullptr;
+#if defined(PLB_PCI_SYSTEMOS)
+    uint64_t nextSystemProgress = 1;
+#endif
 #if defined(PLB_PCI_ROOT_BINDING_AUDIT)
     bool policyReady = false;
 #endif
 #endif
 
   public:
+#if defined(PLB_PCI_SYSTEMOS)
+    void useSystemDisk() {
+        role = PLB_MEDIA_SYSTEM;
+        imageBytes = PLB_SYSTEM_IMAGE_BYTES;
+        hashes = plb_system_hashes;
+        hashesEnd = plb_system_hashes_end;
+        hashBytes = PLB_SYSTEM_TABLE_BYTES;
+        chunkBytes = PLB_SYSTEM_CHUNK_BYTES;
+    }
+#endif
     bool init(OSDictionary *properties = nullptr) override {
         if (!IOBlockStorageDevice::init(properties)) {
             return false;
@@ -124,13 +161,22 @@ class BridgeOriginalPciBlock : public IOBlockStorageDevice {
         return gate != nullptr;
     }
     bool start(IOService *provider) override {
-        online = IOBlockStorageDevice::start(provider) && plb_media_device_open();
+        online = IOBlockStorageDevice::start(provider) && plb_media_device_open_for(role);
 #if defined(PLB_PCI_BLOCK_POLICY)
+        static const uint8_t rootExpected[32] = PLB_ROOT_TABLE_SHA256_BYTES;
+#if defined(PLB_PCI_SYSTEMOS)
+        static const uint8_t systemExpected[32] = PLB_SYSTEM_TABLE_SHA256_BYTES;
+        expectedTable = role == PLB_MEDIA_SYSTEM ? systemExpected : rootExpected;
+#else
+        expectedTable = rootExpected;
+#endif
 #if defined(PLB_PCI_ROOT_BINDING_AUDIT)
-        policyReady = online && qualifyPolicy();
+        policyReady = online && qualifyPolicy(role, imageBytes, hashes, hashesEnd, hashBytes,
+                                              chunkBytes, expectedTable);
         online = online && policyReady;
 #else
-        online = online && qualifyPolicy();
+        online = online && qualifyPolicy(role, imageBytes, hashes, hashesEnd, hashBytes, chunkBytes,
+                                         expectedTable);
 #endif
 #endif
         return online &&
@@ -154,20 +200,43 @@ class BridgeOriginalPciBlock : public IOBlockStorageDevice {
         receipt("integrity_stats", integrity->verified_chunks, integrity->delivered_pages);
         receipt("integrity_failures", integrity->failures, integrity->poisoned);
 #endif
-        bool reset = plb_media_device_close();
+        bool reset = plb_media_device_close_for(role);
         IOLockUnlock(gate);
         return reset;
     }
 #if defined(PLB_PCI_ROOT_BINDING_AUDIT)
     bool policyHealthy(const char *uuid) {
         IOLockLock(gate);
-        bool healthy = uuid && !strcmp(uuid, PLB_ROOT_VOLUME_UUID) && online && policyReady &&
-                       integrity && integrity->valid && !integrity->poisoned &&
-                       !integrity->failures && integrity->verified_chunks >= 2 &&
+        const char *expected = PLB_ROOT_VOLUME_UUID;
+#if defined(PLB_PCI_SYSTEMOS)
+        if (role == PLB_MEDIA_SYSTEM) {
+            expected = PLB_SYSTEM_VOLUME_UUID;
+        }
+#endif
+        bool healthy = uuid && !strcmp(uuid, expected) && online && policyReady && integrity &&
+                       integrity->valid && !integrity->poisoned && !integrity->failures &&
+                       integrity->verified_chunks >= 2 &&
                        integrity->delivered_pages >= integrity->verified_chunks;
         IOLockUnlock(gate);
         return healthy;
     }
+#if defined(PLB_PCI_OWNER_ROOT_ACCEPT)
+    bool ownerCheckpoint() {
+        IOLockLock(gate);
+        if (!integrity) {
+            IOLockUnlock(gate);
+            return false;
+        }
+        bool healthy = online && policyReady && integrity && integrity->valid &&
+                       !integrity->poisoned && !integrity->failures &&
+                       integrity->verified_chunks >= 2 &&
+                       integrity->delivered_pages >= integrity->verified_chunks;
+        receipt("owner_root_crypto", integrity->verified_chunks, integrity->delivered_pages);
+        receipt("owner_root_storage", integrity->failures, integrity->poisoned);
+        IOLockUnlock(gate);
+        return healthy;
+    }
+#endif
 #endif
     IOReturn doEjectMedia() override {
         return kIOReturnUnsupported;
@@ -182,7 +251,8 @@ class BridgeOriginalPciBlock : public IOBlockStorageDevice {
         return const_cast<char *>("Bridge");
     }
     char *getProductString() override {
-        return const_cast<char *>("Synthetic read-only PCI disk");
+        return const_cast<char *>(role == PLB_MEDIA_ROOT ? "Verified read-only main root"
+                                                         : "Verified read-only SystemOS");
     }
     char *getRevisionString() override {
         return const_cast<char *>("1");
@@ -201,7 +271,7 @@ class BridgeOriginalPciBlock : public IOBlockStorageDevice {
         if (!value) {
             return kIOReturnBadArgument;
         }
-        *value = diskBytes / 512 - 1;
+        *value = imageBytes / 512 - 1;
         return kIOReturnSuccess;
     }
     IOReturn reportEjectability(bool *value) override {
@@ -245,8 +315,8 @@ class BridgeOriginalPciBlock : public IOBlockStorageDevice {
     }
     IOReturn doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 block, UInt64 count,
                               IOStorageAttributes *, IOStorageCompletion *completion) override {
-        if (!buffer || !completion || !completion->action || !count || block >= diskBytes / 512 ||
-            count > diskBytes / 512 - block || buffer->getLength() < count * 512) {
+        if (!buffer || !completion || !completion->action || !count || block >= imageBytes / 512 ||
+            count > imageBytes / 512 - block || buffer->getLength() < count * 512) {
             return kIOReturnBadArgument;
         }
         if (buffer->getDirection() != kIODirectionIn) {
@@ -267,8 +337,9 @@ class BridgeOriginalPciBlock : public IOBlockStorageDevice {
             }
             bool read;
 #if defined(PLB_PCI_BLOCK_POLICY)
-            read = plb_verified_read(integrity, diskBytes, plb_root_hashes, PLB_ROOT_TABLE_BYTES,
-                                     offset & ~4095ULL, page, rawPolicyRead, nullptr,
+            read = plb_verified_read(integrity, imageBytes, hashes, hashBytes, chunkBytes,
+                                     offset & ~4095ULL, page, rawPolicyRead,
+                                     reinterpret_cast<void *>(static_cast<uintptr_t>(role)),
                                      plb_verified_hash_snapshot);
             if (!read && !integrityReported) {
                 receipt("integrity_rejected", integrity->verified_chunks,
@@ -276,7 +347,7 @@ class BridgeOriginalPciBlock : public IOBlockStorageDevice {
                 integrityReported = true;
             }
 #else
-            read = plb_media_device_read(offset & ~4095ULL, page);
+            read = plb_media_device_read_for(role, offset & ~4095ULL, page);
 #endif
             if (!read) {
                 online = false;
@@ -287,6 +358,15 @@ class BridgeOriginalPciBlock : public IOBlockStorageDevice {
 #endif
                 break;
             }
+#if defined(PLB_PCI_BLOCK_POLICY) && defined(PLB_PCI_SYSTEMOS)
+            if (role == PLB_MEDIA_SYSTEM && integrity->verified_chunks >= nextSystemProgress) {
+                receipt("system_io_progress", integrity->verified_chunks,
+                        integrity->delivered_pages);
+                if (nextSystemProgress <= UINT64_MAX / 2) {
+                    nextSystemProgress *= 2;
+                }
+            }
+#endif
             if (buffer->writeBytes(done, page + within, bytes) != bytes) {
                 status = kIOReturnVMError;
                 break;
@@ -305,6 +385,9 @@ OSDefineMetaClassAndStructors(BridgeOriginalPciBlock, IOBlockStorageDevice);
 #if defined(PLB_PCI_APFS_MOUNT)
 namespace {
 BridgeOriginalPciBlock *mountBlock = nullptr;
+#if defined(PLB_PCI_SYSTEMOS)
+BridgeOriginalPciBlock *systemBlock = nullptr;
+#endif
 #if defined(PLB_PCI_MAIN_ROOT)
 #define PLB_ROOT_UUID "04769D26-2CA0-4825-B443-E2E5F88300F2"
 #else
@@ -371,6 +454,9 @@ bool configureRoot(BridgeOriginalPciBlock *block) {
 
 [[noreturn]] void finishMountProbe() {
     bool reset = mountBlock && mountBlock->finish();
+#if defined(PLB_PCI_SYSTEMOS)
+    reset = systemBlock && systemBlock->finish() && reset;
+#endif
     if (reset) {
         receipt("device_reset");
     }
@@ -384,6 +470,11 @@ bool configureRoot(BridgeOriginalPciBlock *block) {
 }
 
 #if defined(PLB_PCI_ROOT_BINDING_AUDIT)
+#if defined(PLB_PCI_OWNER_ROOT_ACCEPT)
+plb_root_binding_facts ownerFacts = {};
+unsigned ownerRefusedControls = 0;
+bool ownerDecision = false;
+#endif
 void *bindingParent(void *node, void *) {
     return static_cast<IOService *>(node)->getProvider();
 }
@@ -470,6 +561,10 @@ void auditRootBinding(mount_t mounted, bool apfs, bool readonly) {
     receipt("root_binding_negative", refused, 7);
     // Audit result only. No owner-root acceptance or user-space continuation.
     receipt("root_binding_audit", plb_root_binding_qualified(&facts), 0);
+#if defined(PLB_PCI_OWNER_ROOT_ACCEPT)
+    ownerFacts = facts;
+    ownerRefusedControls = refused;
+#endif
 }
 #endif
 } // namespace
@@ -485,16 +580,162 @@ extern "C" void plb_bridge_apfs_mount_result(int error) {
 extern "C" void plb_bridge_apfs_auth_result(int error, mount_t mounted);
 extern "C" void plb_bridge_apfs_auth_result(int error, mount_t mounted) {
     // Called after the real FSIOC_KERNEL_ROOTAUTH operation. Never substitute
-    // a successful authentication result or allow user-space to continue.
+    // Apple's errno. Default mode observes and stops. The separate owner mode
+    // returns to an explicit guest-only authorization gate, with its own receipt.
     bool apfs = mounted && !strcmp(vfs_statfs(mounted)->f_fstypename, "apfs");
     uint64_t readonly = mounted && (vfs_flags(mounted) & MNT_RDONLY) != 0;
     receipt("vfs_apfs_readonly", apfs, readonly);
     receipt("apple_root_auth_result", static_cast<uint64_t>(error), 0);
+#if defined(PLB_PCI_OWNER_ROOT_ACCEPT)
+    return;
+#else
 #if defined(PLB_PCI_ROOT_BINDING_AUDIT)
     auditRootBinding(mounted, apfs, readonly);
 #endif
     finishMountProbe();
+#endif
 }
+
+#if defined(PLB_PCI_OWNER_ROOT_ACCEPT)
+extern "C" int plb_bridge_owner_root_decision(mount_t mounted, int appleError);
+extern "C" int plb_bridge_owner_root_decision(mount_t mounted, int appleError) {
+    bool apfs = mounted && !strcmp(vfs_statfs(mounted)->f_fstypename, "apfs");
+    bool readonly = mounted && (vfs_flags(mounted) & MNT_RDONLY) != 0;
+    auditRootBinding(mounted, apfs, readonly);
+    ownerDecision = plb_owner_root_permitted(appleError, &ownerFacts, ownerRefusedControls);
+    receipt("owner_root_decision", ownerDecision, static_cast<uint64_t>(appleError));
+    if (!ownerDecision) {
+        finishMountProbe();
+        return 0;
+    }
+    return ownerDecision ? 1 : 0;
+}
+
+extern "C" void plb_bridge_owner_root_accepted(int appleError, int owner);
+extern "C" void plb_bridge_owner_root_accepted(int appleError, int owner) {
+    bool healthy = mountBlock && mountBlock->ownerCheckpoint();
+    if (!ownerDecision || appleError != 80 || owner != 1 || !healthy) {
+        receipt("owner_root_gate_refused");
+        finishMountProbe();
+        return;
+    }
+    // This executes only AFTER the BSD gate retained Apple's error and
+    // independently accepted the explicit owner policy. Keep verified I/O online.
+    receipt("owner_root_accepted", static_cast<uint64_t>(appleError), static_cast<uint64_t>(owner));
+}
+
+#if defined(PLB_PCI_SYSTEMOS)
+int selectVerifiedVolume(const char *uuid, BridgeOriginalPciBlock *target, dev_t *device,
+                         char *path, size_t pathBytes) {
+    if (!uuid || !target || !device || !path || pathBytes < 12) {
+        return 0;
+    }
+    OSDictionary *matching = IOService::serviceMatching("IOMedia");
+    OSIterator *iterator = matching ? IOService::getMatchingServices(matching) : nullptr;
+    if (matching) {
+        matching->release();
+    }
+    if (!iterator) {
+        return 0;
+    }
+    unsigned matches = 0;
+    dev_t selected = NODEV;
+    char selectedPath[64] = {};
+    while (OSObject *object = iterator->getNextObject()) {
+        IOService *media = OSDynamicCast(IOService, object);
+        OSString *identity = media ? OSDynamicCast(OSString, media->getProperty("UUID")) : nullptr;
+        OSString *name =
+            media ? OSDynamicCast(OSString, media->getProperty(kIOBSDNameKey)) : nullptr;
+        OSNumber *mjr =
+            media ? OSDynamicCast(OSNumber, media->getProperty(kIOBSDMajorKey)) : nullptr;
+        OSNumber *mnr =
+            media ? OSDynamicCast(OSNumber, media->getProperty(kIOBSDMinorKey)) : nullptr;
+        if (!identity || strcmp(identity->getCStringNoCopy(), uuid)) {
+            continue;
+        }
+        if (!name || !mjr || !mnr ||
+            !plb_root_provider_depth(media, target, bindingParent, nullptr) ||
+            !target->policyHealthy(uuid) || ++matches != 1) {
+            matches = 2;
+            break;
+        }
+        selected = makedev(mjr->unsigned32BitValue(), mnr->unsigned32BitValue());
+        snprintf(selectedPath, sizeof(selectedPath), "/dev/%s", name->getCStringNoCopy());
+    }
+    iterator->release();
+    bool pass = matches == 1 && selected != NODEV &&
+                strnlen(selectedPath, sizeof(selectedPath)) < pathBytes;
+    if (pass) {
+        *device = selected;
+        strlcpy(path, selectedPath, pathBytes);
+    }
+    receipt("verified_volume_selected", pass, matches);
+    return pass ? 1 : 0;
+}
+
+extern "C" int plb_bridge_system_volume_device(dev_t *device, char *path, size_t pathBytes);
+extern "C" int plb_bridge_system_volume_device(dev_t *device, char *path, size_t pathBytes) {
+    return selectVerifiedVolume(PLB_SYSTEM_VOLUME_UUID, systemBlock, device, path, pathBytes);
+}
+
+extern "C" int native_verified_block_volume_device(const char *uuid, dev_t *device, char *path,
+                                                   size_t pathBytes);
+extern "C" int native_verified_block_volume_device(const char *uuid, dev_t *device, char *path,
+                                                   size_t pathBytes) {
+    if (uuid && !strcmp(uuid, PLB_ROOT_VOLUME_UUID)) {
+        return selectVerifiedVolume(uuid, mountBlock, device, path, pathBytes);
+    }
+    if (uuid && !strcmp(uuid, PLB_SYSTEM_VOLUME_UUID)) {
+        return selectVerifiedVolume(uuid, systemBlock, device, path, pathBytes);
+    }
+    return 0;
+}
+
+extern "C" int native_verified_block_root_authorized(dev_t device);
+extern "C" int native_verified_block_root_authorized(dev_t device) {
+    char path[64];
+    dev_t selected = NODEV;
+    bool root =
+        selectVerifiedVolume(PLB_ROOT_VOLUME_UUID, mountBlock, &selected, path, sizeof(path)) &&
+        selected == device;
+    if (root) {
+        return 1;
+    }
+    selected = NODEV;
+    return selectVerifiedVolume(PLB_SYSTEM_VOLUME_UUID, systemBlock, &selected, path,
+                                sizeof(path)) &&
+                   selected == device
+               ? 1
+               : 0;
+}
+
+extern "C" int plb_bridge_system_mount_accepted(mount_t mounted, dev_t selected);
+extern "C" int plb_bridge_system_mount_accepted(mount_t mounted, dev_t selected) {
+    vnode_t deviceVnode = mounted ? vfs_devvp(mounted) : nullptr;
+    dev_t actual = deviceVnode ? vnode_specrdev(deviceVnode) : NODEV;
+    if (deviceVnode) {
+        vnode_put(deviceVnode);
+    }
+    bool pass = mounted && selected != NODEV && actual == selected &&
+                (vfs_flags(mounted) & MNT_RDONLY) != 0 &&
+                !strcmp(vfs_statfs(mounted)->f_fstypename, "apfs") && systemBlock &&
+                systemBlock->policyHealthy(PLB_SYSTEM_VOLUME_UUID);
+    receipt("system_mount_accepted", pass, static_cast<uint32_t>(actual));
+    return pass ? 1 : 0;
+}
+
+extern "C" void plb_bridge_system_refused(int error);
+extern "C" void plb_bridge_system_refused(int error) {
+    receipt("system_mount_refused", static_cast<uint64_t>(error), 0);
+    finishMountProbe();
+}
+#endif
+
+extern "C" void plb_bridge_owner_init_exec(unsigned phase);
+extern "C" void plb_bridge_owner_init_exec(unsigned phase) {
+    receipt(phase == 0 ? "owner_init_exec_enter" : "owner_init_exec_returned");
+}
+#endif
 #endif
 
 namespace {
@@ -655,6 +896,21 @@ extern "C" void plb_bridge_pci_media_probe(void) {
             receipt("media_missing_or_failed");
         }
     }
+#if defined(PLB_PCI_SYSTEMOS)
+    BridgeOriginalPciBlock *system = pass ? new BridgeOriginalPciBlock : nullptr;
+    bool systemInitialized = system != nullptr;
+    if (systemInitialized) {
+        system->useSystemDisk();
+        systemInitialized = system->init();
+    }
+    pass = pass && systemInitialized && system->attach(root) && system->start(root);
+    if (pass) {
+        system->setName("Bridge verified SystemOS PCI disk");
+        system->registerService(kIOServiceSynchronous);
+        systemBlock = system;
+        receipt("system_block_started", PLB_SYSTEM_IMAGE_BYTES, PLB_SYSTEM_TABLE_BYTES / 32);
+    }
+#endif
 #if defined(PLB_PCI_APFS_MOUNT)
     if (pass && configureRoot(block)) {
         mountBlock = block;
@@ -665,6 +921,10 @@ extern "C" void plb_bridge_pci_media_probe(void) {
     pass = false;
 #endif
     bool reset = initialized ? block->finish() : plb_media_device_close();
+#if defined(PLB_PCI_SYSTEMOS)
+    reset = systemInitialized ? system->finish() && reset
+                              : plb_media_device_close_for(PLB_MEDIA_SYSTEM) && reset;
+#endif
     if (reset) {
         receipt("device_reset");
     }
