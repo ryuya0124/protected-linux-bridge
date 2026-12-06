@@ -16,8 +16,8 @@ android {
     applicationId = "net.ryuya_dev.protectedlinux"
     minSdk = 37
     targetSdk = 37
-    versionCode = 26
-    versionName = "0.5.0-alpha.7"
+    versionCode = 27
+    versionName = "0.5.0-alpha.8"
   }
   signingConfigs {
     if (!signing.isEmpty)
@@ -31,7 +31,9 @@ android {
   buildTypes {
     release {
       isDebuggable = false
-      isMinifyEnabled = false
+      // 未到達のライブラリコードのみ除去し、Vectorスコープ内プロセスごとのDEX展開メモリを削減する。
+      isMinifyEnabled = true
+      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       signingConfig = signingConfigs.findByName("distribution")
     }
   }

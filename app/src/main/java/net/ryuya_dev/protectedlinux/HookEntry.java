@@ -18,7 +18,13 @@ public final class HookEntry extends XposedModule {
   }
 
   public void onPackageReady(XposedModuleInterface.PackageReadyParam p) {
-    if (!p.isFirstPackage() || !RuntimeSetup.HOST.equals(p.getPackageName())) return;
+    if (!p.isFirstPackage()) return;
+    if (!RuntimeSetup.HOST.equals(p.getPackageName())
+        || !RuntimeSetup.HOST.equals(Application.getProcessName())) {
+      // 対象外の補助プロセスでは即座にデタッチし、不要なDEX保持とホットリロード拒否を防ぐ。
+      detach();
+      return;
+    }
     String apk = getModuleApplicationInfo().sourceDir;
     ModernHook.findAndHookMethod(
         Application.class,
